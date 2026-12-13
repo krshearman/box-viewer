@@ -39,6 +39,7 @@ details { margin-top: 28px; }
 <button id="save" type="button">Save to inbox</button>
 <div id="status"></div>
 
+<p><a href="#" id="changetoken" class="hint" hidden>⚙ Change token</a></p>
 <details id="settings">
   <summary>Settings</summary>
   <label for="repo">Repository</label>
@@ -55,11 +56,17 @@ var MAX_PX = 1600;
 
 $('repo').value = localStorage.getItem('repo') || $('repo').value;
 $('token').value = localStorage.getItem('token') || '';
-if (!$('token').value) $('settings').open = true;
+function showSettings(show) {
+  $('settings').hidden = !show; $('settings').open = show; $('changetoken').hidden = show;
+}
+showSettings(!$('token').value);
+$('changetoken').onclick = function (e) { e.preventDefault(); showSettings(true); };
 
 $('savesettings').onclick = function () {
   localStorage.setItem('repo', $('repo').value.trim());
   localStorage.setItem('token', $('token').value.trim());
+  if (!localStorage.getItem('token')) { status('Paste a token first.', 'err'); return; }
+  showSettings(false);
   status('Settings saved.', 'ok');
   loadNext();
 };
@@ -160,7 +167,7 @@ function put(name, bytes, msg) {
 
 $('save').onclick = function () {
   var n = parseInt($('box').value, 10), text = $('text').value.trim(), files = $('photos').files;
-  if (!localStorage.getItem('token')) { status('Add your token in Settings first.', 'err'); $('settings').open = true; return; }
+  if (!localStorage.getItem('token')) { status('Add your token in Settings first.', 'err'); showSettings(true); return; }
   if (!n || n < 1) { status('Enter a box number.', 'err'); return; }
   if (!text && !files.length) { status('Add a description or at least one photo.', 'err'); return; }
   if (listening) rec.stop();
