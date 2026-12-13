@@ -8,6 +8,8 @@ h1 { font-size: 28px; margin: 0 0 12px; }
 label { display: block; font-weight: 600; margin: 14px 0 6px; }
 input[type=number], input[type=text], input[type=password], textarea { width: 100%; box-sizing: border-box; font-size: 18px; padding: 10px; border: 1px solid #bbb; border-radius: 8px; }
 #result { font-size: 64px; font-weight: 800; margin: 8px 0 0; }
+select { width: 100%; font-size: 18px; padding: 10px; border: 1px solid #bbb; border-radius: 8px; background: #fff; }
+#roomother { margin-top: 8px; }
 textarea { min-height: 160px; }
 button { font-size: 18px; padding: 12px 18px; border-radius: 10px; border: 1px solid #888; background: #fff; }
 .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
@@ -23,6 +25,10 @@ details { margin-top: 28px; }
 <h1>Add box</h1>
 
 <p class="hint" id="boxhint">Loading…</p>
+
+<label for="room">Destination room</label>
+<select id="room"><option value="">— choose room —</option></select>
+<input id="roomother" type="text" placeholder="Room name" hidden>
 
 <label for="text">What's in it? <span class="hint">(type or dictate — optional if you add photos)</span></label>
 <textarea id="text" placeholder="e.g. kids books, board games, puzzles, art supplies"></textarea>
@@ -95,15 +101,41 @@ function fetchState() {
     var names = (res[1] || []).map(function (f) { return f.name; }).filter(function (n) { return n !== '.gitkeep'; });
     var nums = inv.boxes.map(function (b) { return b.box; });
     names.forEach(function (n) { var m = n.match(/^(?:box-?)?(\d+)/i); if (m) nums.push(+m[1]); });
-    return { boxes: inv.boxes.length, waiting: names.length, next: (nums.length ? Math.max.apply(null, nums) : 0) + 1 };
+    return { rooms: inv.move.rooms || {}, boxes: inv.boxes.length, waiting: names.length, next: (nums.length ? Math.max.apply(null, nums) : 0) + 1 };
   });
 }
 function loadNext() {
   if (!localStorage.getItem('token')) { $('boxhint').textContent = 'Add your token in Settings.'; return; }
   fetchState().then(function (st) {
+    fillRooms(st.rooms);
     $('boxhint').textContent = st.boxes + ' box(es) in inventory, ' + st.waiting +
       ' file(s) waiting to be processed. A box number is assigned when you save.';
   }).catch(function (e) { $('boxhint').textContent = ''; status('Could not reach repo: ' + e.message, 'err'); });
+}
+
+// Room list comes from "rooms" in inventory.json. The last choice is remembered, since you
+// usually pack several boxes for the same room in a row.
+var roomsLoaded = false;
+function fillRooms(rooms) {
+  if (roomsLoaded) return;
+  roomsLoaded = true;
+  var sel = $('room'), last = localStorage.getItem('room') || '';
+  Object.keys(rooms).forEach(function (floor) {
+    var g = document.createElement('optgroup'); g.label = floor;
+    rooms[floor].forEach(function (r) { var o = new Option(r, r); g.appendChild(o); });
+    sel.appendChild(g);
+  });
+  sel.appendChild(new Option('Other…', '__other'));
+  if (last && Array.prototype.some.call(sel.options, function (o) { return o.value === last; })) sel.value = last;
+  else if (last) { sel.value = '__other'; $('roomother').value = last; }
+  $('roomother').hidden = sel.value !== '__other';
+}
+$('room').onchange = function () {
+  $('roomother').hidden = this.value !== '__other';
+  if (!$('roomother').hidden) $('roomother').focus();
+};
+function roomValue() {
+  return ($('room').value === '__other' ? $('roomother').value : $('room').value).trim();
 }
 
 function b64ToBytes(b64) {
@@ -164,11 +196,12 @@ function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
 // GitHub refuses to create a file that already exists (422), so creating "N.txt" is an atomic
 // claim on box N. If someone else got there first, try the next number. 409 means another
 // commit landed at the same instant; retry the same number.
-function claim(text) {
+function claim(text, room) {
   return fetchState().then(function (st) {
     var n = st.next, tries = 0;
     function attempt() {
-      var body = new TextEncoder().encode('Box ' + n + ': ' + (text || '(photos only)') + '\n');
+      var body = new TextEncoder().encode('Box ' + n + ': ' + (text || '(photos only)') + '\n' +
+        (room ? 'Room: ' + room + '\n' : ''));
       return put(n + '.txt', body, 'Add box ' + n).then(function () { return n; }, function (e) {
         if (++tries > 20 || !/^(409|422)/.test(e.message)) throw e;
         if (/^422/.test(e.message)) n++;
@@ -187,16 +220,17 @@ function putRetry(name, bytes, msg, tries) {
 }
 
 $('save').onclick = function () {
-  var text = $('text').value.trim(), files = Array.prototype.slice.call($('photos').files);
+  var text = $('text').value.trim(), room = roomValue(), files = Array.prototype.slice.call($('photos').files);
   if (!localStorage.getItem('token')) { status('Add your token in Settings first.', 'err'); showSettings(true); return; }
   if (!text && !files.length) { status('Add a description or at least one photo.', 'err'); return; }
   if (listening) rec.stop();
   $('save').disabled = true; $('result').textContent = '';
   var n, saved = [];
   status('Getting a box number…');
-  claim(text).then(function (num) {
+  localStorage.setItem('room', room);
+  claim(text, room).then(function (num) {
     n = num; saved.push(n + '.txt');
-    $('result').textContent = 'Box ' + n;
+    $('result').textContent = 'Box ' + n + (room ? ' → ' + room : '');
     var chain = Promise.resolve();
     files.forEach(function (f, i) {
       chain = chain.then(function () {

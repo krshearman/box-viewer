@@ -6,6 +6,7 @@
 body { font-family: -apple-system, Roboto, Helvetica, Arial, sans-serif; margin: 0; padding: 24px; background: #fafafa; color: #111; }
 h1 { font-size: 40px; margin: 0 0 4px; } h2 { font-size: 20px; margin: 0 0 16px; text-transform: uppercase; color: #444; }
 ul { font-size: 20px; line-height: 1.6; padding-left: 22px; } .meta { color: #666; font-size: 14px; margin-top: 16px; }
+.room { display: inline-block; background: #111; color: #fff; font-size: 24px; font-weight: 800; text-transform: uppercase; padding: 4px 12px; margin: 4px 0 12px; }
 pre { white-space: pre-wrap; font-size: 18px; } button { font-size: 16px; padding: 10px 16px; margin-top: 16px; }
 </style></head><body>
 <div id="out">No box data in this link.</div>
@@ -23,11 +24,14 @@ var hash = location.hash.slice(1), out = document.getElementById('out');
 if (hash) {
   try {
     var text = decode(hash), lines = text.split('\n');
-    var title = lines[0], cat = (lines[1] || '').replace(/^Category:\s*/, '');
+    var title = lines[0];
+    var field = function (k) { var l = lines.filter(function (x) { return x.indexOf(k + ': ') === 0; })[0]; return l ? l.slice(k.length + 2) : ''; };
+    var room = field('Room'), cat = field('Category');
     var items = lines.filter(function (l) { return l.indexOf('- ') === 0; }).map(function (l) { return l.slice(2); });
-    var rest = lines.slice(2).filter(function (l) { return l.indexOf('- ') !== 0 && l !== 'Contents:'; });
+    var rest = lines.slice(1).filter(function (l) { return l.indexOf('- ') !== 0 && l !== 'Contents:' && !/^(Room|Category): /.test(l); });
     document.title = title;
-    out.innerHTML = '<h1>' + esc(title) + '</h1><h2>' + esc(cat) + '</h2><ul>' +
+    out.innerHTML = '<h1>' + esc(title) + '</h1>' + (room ? '<div class="room">' + esc(room) + '</div>' : '') +
+      '<h2>' + esc(cat) + '</h2><ul>' +
       items.map(function (i) { return '<li>' + esc(i) + '</li>'; }).join('') + '</ul>' +
       '<div class="meta">' + rest.map(esc).join('<br>') + '</div>';
     var btn = document.getElementById('copy');
