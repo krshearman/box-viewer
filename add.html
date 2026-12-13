@@ -1,7 +1,7 @@
 <!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex">
-<title>Add box</title>
+<title>Add box or item</title>
 <style>
 body { font-family: -apple-system, Roboto, Helvetica, Arial, sans-serif; margin: 0; padding: 16px; background: #fafafa; color: #111; max-width: 640px; }
 h1 { font-size: 28px; margin: 0 0 12px; }
@@ -13,7 +13,11 @@ select { width: 100%; font-size: 18px; padding: 10px; border: 1px solid #bbb; bo
 textarea { min-height: 160px; }
 button { font-size: 18px; padding: 12px 18px; border-radius: 10px; border: 1px solid #888; background: #fff; }
 .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
-#mic.on { background: #d32f2f; color: #fff; border-color: #d32f2f; }
+.seg { display: flex; gap: 8px; }
+.seg label { flex: 1; margin: 0; font-weight: 600; }
+.seg input { position: absolute; opacity: 0; }
+.seg span { display: block; text-align: center; font-size: 18px; padding: 12px 6px; border: 2px solid #bbb; border-radius: 10px; background: #fff; }
+.seg input:checked + span { border-color: #1f6feb; background: #1f6feb; color: #fff; }
 #save { background: #1f6feb; color: #fff; border-color: #1f6feb; width: 100%; margin-top: 20px; font-size: 22px; }
 #save:disabled { opacity: .5; }
 .hint { color: #666; font-size: 14px; }
@@ -22,7 +26,12 @@ button { font-size: 18px; padding: 12px 18px; border-radius: 10px; border: 1px s
 details { margin-top: 28px; }
 .ok { color: #1a7f37; } .err { color: #cf222e; }
 </style></head><body>
-<h1>Add box</h1>
+<h1>Add box or item</h1>
+
+<div class="seg" role="radiogroup" aria-label="Type">
+  <label><input type="radio" name="kind" value="box" checked><span>📦 Box</span></label>
+  <label><input type="radio" name="kind" value="item"><span>🪑 Item (not in a box)</span></label>
+</div>
 
 <p class="hint" id="boxhint">Loading…</p>
 
@@ -30,12 +39,9 @@ details { margin-top: 28px; }
 <select id="room"><option value="">— choose room —</option></select>
 <input id="roomother" type="text" placeholder="Room name" hidden>
 
-<label for="text">What's in it? <span class="hint">(type or dictate — optional if you add photos)</span></label>
+<label for="text" id="textlabel">What's in it?</label>
+<p class="hint">Optional if you add photos. Tip: tap the 🎤 on your keyboard to dictate.</p>
 <textarea id="text" placeholder="e.g. kids books, board games, puzzles, art supplies"></textarea>
-<div class="row">
-  <button id="mic" type="button">🎤 Dictate</button>
-  <span class="hint" id="michint"></span>
-</div>
 
 <label for="photos">Photos <span class="hint">(optional)</span></label>
 <input id="photos" type="file" accept="image/*" multiple>
@@ -109,7 +115,7 @@ function loadNext() {
   fetchState().then(function (st) {
     fillRooms(st.rooms);
     $('boxhint').textContent = st.boxes + ' box(es) in inventory, ' + st.waiting +
-      ' file(s) waiting to be processed. A box number is assigned when you save.';
+      ' file(s) waiting to be processed. A number is assigned when you save.';
   }).catch(function (e) { $('boxhint').textContent = ''; status('Could not reach repo: ' + e.message, 'err'); });
 }
 
@@ -149,25 +155,15 @@ function bytesToB64(bytes) {
   return btoa(s);
 }
 
-// Speech-to-text (Chrome / Android; falls back to the keyboard mic).
-var SR = window.SpeechRecognition || window.webkitSpeechRecognition, rec = null, listening = false;
-if (!SR) { $('mic').hidden = true; $('michint').textContent = 'Tip: use the 🎤 on your keyboard to dictate.'; }
-$('mic').onclick = function () {
-  if (listening) { rec.stop(); return; }
-  rec = new SR(); rec.lang = 'en-US'; rec.continuous = true; rec.interimResults = true;
-  var base = $('text').value;
-  rec.onresult = function (ev) {
-    var finalText = '', interim = '';
-    for (var i = 0; i < ev.results.length; i++) {
-      if (ev.results[i].isFinal) finalText += ev.results[i][0].transcript; else interim += ev.results[i][0].transcript;
-    }
-    $('text').value = (base ? base.replace(/\s*$/, ' ') : '') + finalText + interim;
+function kind() { return document.querySelector('input[name=kind]:checked').value; }
+function kindName() { return kind() === 'item' ? 'Item' : 'Box'; }
+Array.prototype.forEach.call(document.querySelectorAll('input[name=kind]'), function (r) {
+  r.onchange = function () {
+    var item = kind() === 'item';
+    $('textlabel').textContent = item ? 'What is it?' : "What's in it?";
+    $('text').placeholder = item ? 'e.g. oak dining table with 2 leaves, bike, floor lamp' : 'e.g. kids books, board games, puzzles, art supplies';
   };
-  rec.onend = function () { listening = false; $('mic').classList.remove('on'); $('mic').textContent = '🎤 Dictate'; $('michint').textContent = ''; };
-  rec.onerror = function (e) { $('michint').textContent = 'Mic error: ' + e.error; };
-  rec.start(); listening = true;
-  $('mic').classList.add('on'); $('mic').textContent = '■ Stop'; $('michint').textContent = 'Listening…';
-};
+});
 
 $('photos').onchange = function () {
   $('thumbs').innerHTML = '';
@@ -194,15 +190,16 @@ function put(name, bytes, msg) {
 function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
 
 // GitHub refuses to create a file that already exists (422), so creating "N.txt" is an atomic
-// claim on box N. If someone else got there first, try the next number. 409 means another
+// claim on number N (boxes and items share one sequence). If someone else got there first,
+// try the next number. 409 means another
 // commit landed at the same instant; retry the same number.
-function claim(text, room) {
+function claim(text, room, k) {
   return fetchState().then(function (st) {
     var n = st.next, tries = 0;
     function attempt() {
-      var body = new TextEncoder().encode('Box ' + n + ': ' + (text || '(photos only)') + '\n' +
+      var body = new TextEncoder().encode(k + ' ' + n + ': ' + (text || '(photos only)') + '\n' +
         (room ? 'Room: ' + room + '\n' : ''));
-      return put(n + '.txt', body, 'Add box ' + n).then(function () { return n; }, function (e) {
+      return put(n + '.txt', body, 'Add ' + k.toLowerCase() + ' ' + n).then(function () { return n; }, function (e) {
         if (++tries > 20 || !/^(409|422)/.test(e.message)) throw e;
         if (/^422/.test(e.message)) n++;
         return sleep(200 + Math.random() * 600).then(attempt);
@@ -220,28 +217,27 @@ function putRetry(name, bytes, msg, tries) {
 }
 
 $('save').onclick = function () {
-  var text = $('text').value.trim(), room = roomValue(), files = Array.prototype.slice.call($('photos').files);
+  var text = $('text').value.trim(), room = roomValue(), k = kindName(), files = Array.prototype.slice.call($('photos').files);
   if (!localStorage.getItem('token')) { status('Add your token in Settings first.', 'err'); showSettings(true); return; }
   if (!text && !files.length) { status('Add a description or at least one photo.', 'err'); return; }
-  if (listening) rec.stop();
   $('save').disabled = true; $('result').textContent = '';
   var n, saved = [];
-  status('Getting a box number…');
+  status('Getting a number…');
   localStorage.setItem('room', room);
-  claim(text, room).then(function (num) {
+  claim(text, room, k).then(function (num) {
     n = num; saved.push(n + '.txt');
-    $('result').textContent = 'Box ' + n + (room ? ' → ' + room : '');
+    $('result').textContent = k + ' ' + n + (room ? ' → ' + room : '');
     var chain = Promise.resolve();
     files.forEach(function (f, i) {
       chain = chain.then(function () {
         var name = n + (i ? '-' + String.fromCharCode(97 + i) : '') + '.jpg';
         status('Uploading photo ' + (i + 1) + ' of ' + files.length + '…');
-        return shrink(f).then(function (bytes) { return putRetry(name, bytes, 'Add photo for box ' + n); }).then(function () { saved.push(name); });
+        return shrink(f).then(function (bytes) { return putRetry(name, bytes, 'Add photo for ' + k.toLowerCase() + ' ' + n); }).then(function () { saved.push(name); });
       });
     });
     return chain;
   }).then(function () {
-    status('✅ Saved. Write "' + n + '" on the box.\nNext time you\'re at your computer, ask Copilot to "process new boxes".', 'ok');
+    status('✅ Saved. ' + (k === 'Item' ? 'Put tape or a sticky note with "' + n + '" on the item.' : 'Write "' + n + '" on the box.') + '\nNext time you\'re at your computer, ask Copilot to "process new boxes".', 'ok');
     $('text').value = ''; $('photos').value = ''; $('thumbs').innerHTML = '';
     loadNext();
   }).catch(function (e) {
