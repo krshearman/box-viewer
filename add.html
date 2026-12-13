@@ -1,0 +1,192 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Add box</title>
+<style>
+body { font-family: -apple-system, Roboto, Helvetica, Arial, sans-serif; margin: 0; padding: 16px; background: #fafafa; color: #111; max-width: 640px; }
+h1 { font-size: 28px; margin: 0 0 12px; }
+label { display: block; font-weight: 600; margin: 14px 0 6px; }
+input[type=number], input[type=text], input[type=password], textarea { width: 100%; box-sizing: border-box; font-size: 18px; padding: 10px; border: 1px solid #bbb; border-radius: 8px; }
+input[type=number] { width: 8em; font-size: 28px; font-weight: 700; }
+textarea { min-height: 160px; }
+button { font-size: 18px; padding: 12px 18px; border-radius: 10px; border: 1px solid #888; background: #fff; }
+.row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
+#mic.on { background: #d32f2f; color: #fff; border-color: #d32f2f; }
+#save { background: #1f6feb; color: #fff; border-color: #1f6feb; width: 100%; margin-top: 20px; font-size: 22px; }
+#save:disabled { opacity: .5; }
+.hint { color: #666; font-size: 14px; }
+#status { margin-top: 14px; font-size: 16px; white-space: pre-wrap; }
+#thumbs img { height: 80px; margin: 4px; border-radius: 6px; }
+details { margin-top: 28px; }
+.ok { color: #1a7f37; } .err { color: #cf222e; }
+</style></head><body>
+<h1>Add box</h1>
+
+<label for="box">Box #</label>
+<div class="row"><input id="box" type="number" min="1" inputmode="numeric"><span class="hint" id="boxhint">Loading…</span></div>
+
+<label for="text">What's in it? <span class="hint">(type or dictate — optional if you add photos)</span></label>
+<textarea id="text" placeholder="e.g. kids books, board games, puzzles, art supplies"></textarea>
+<div class="row">
+  <button id="mic" type="button">🎤 Dictate</button>
+  <span class="hint" id="michint"></span>
+</div>
+
+<label for="photos">Photos <span class="hint">(optional)</span></label>
+<input id="photos" type="file" accept="image/*" multiple>
+<div id="thumbs"></div>
+
+<button id="save" type="button">Save to inbox</button>
+<div id="status"></div>
+
+<details id="settings">
+  <summary>Settings</summary>
+  <label for="repo">Repository</label>
+  <input id="repo" type="text" value="krshearman/move-labels" autocapitalize="off">
+  <label for="token">GitHub token <span class="hint">(fine-grained, only this repo, Contents: read &amp; write — stored only on this device)</span></label>
+  <input id="token" type="password" autocomplete="off">
+  <div class="row"><button id="savesettings" type="button">Save settings</button></div>
+</details>
+
+<script>
+var $ = function (id) { return document.getElementById(id); };
+var INBOX = 'photos/inbox';
+var MAX_PX = 1600;
+
+$('repo').value = localStorage.getItem('repo') || $('repo').value;
+$('token').value = localStorage.getItem('token') || '';
+if (!$('token').value) $('settings').open = true;
+
+$('savesettings').onclick = function () {
+  localStorage.setItem('repo', $('repo').value.trim());
+  localStorage.setItem('token', $('token').value.trim());
+  status('Settings saved.', 'ok');
+  loadNext();
+};
+
+function status(msg, cls) { $('status').textContent = msg; $('status').className = cls || ''; }
+
+function api(path, opts) {
+  opts = opts || {};
+  opts.headers = { 'Authorization': 'Bearer ' + localStorage.getItem('token'), 'Accept': 'application/vnd.github+json' };
+  return fetch('https://api.github.com/repos/' + (localStorage.getItem('repo') || $('repo').value.trim()) + '/' + path, opts).then(function (r) {
+    if (r.status === 404 && opts.allow404) return null;
+    if (!r.ok) return r.text().then(function (t) { throw new Error(r.status + ' ' + t); });
+    return r.json();
+  });
+}
+
+var inboxNames = [];
+function loadNext() {
+  if (!localStorage.getItem('token')) { $('boxhint').textContent = 'Add your token in Settings.'; return; }
+  $('boxhint').textContent = 'Loading…';
+  Promise.all([
+    api('contents/inventory.json'),
+    api('contents/' + INBOX, { allow404: true })
+  ]).then(function (res) {
+    var inv = JSON.parse(new TextDecoder().decode(b64ToBytes(res[0].content)));
+    inboxNames = (res[1] || []).map(function (f) { return f.name; });
+    var nums = inv.boxes.map(function (b) { return b.box; });
+    inboxNames.forEach(function (n) { var m = n.match(/^(?:box-?)?(\d+)/i); if (m) nums.push(+m[1]); });
+    var next = (nums.length ? Math.max.apply(null, nums) : 0) + 1;
+    $('box').value = next;
+    $('boxhint').textContent = 'Next free number (' + inv.boxes.length + ' in inventory, ' +
+      inboxNames.filter(function (n) { return n !== '.gitkeep'; }).length + ' file(s) waiting in inbox). Change it to add to an existing box.';
+  }).catch(function (e) { $('boxhint').textContent = ''; status('Could not reach repo: ' + e.message, 'err'); });
+}
+
+function b64ToBytes(b64) {
+  var bin = atob(b64.replace(/\s/g, '')), out = new Uint8Array(bin.length);
+  for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+function bytesToB64(bytes) {
+  var s = '';
+  for (var i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+
+// Speech-to-text (Chrome / Android; falls back to the keyboard mic).
+var SR = window.SpeechRecognition || window.webkitSpeechRecognition, rec = null, listening = false;
+if (!SR) { $('mic').hidden = true; $('michint').textContent = 'Tip: use the 🎤 on your keyboard to dictate.'; }
+$('mic').onclick = function () {
+  if (listening) { rec.stop(); return; }
+  rec = new SR(); rec.lang = 'en-US'; rec.continuous = true; rec.interimResults = true;
+  var base = $('text').value;
+  rec.onresult = function (ev) {
+    var finalText = '', interim = '';
+    for (var i = 0; i < ev.results.length; i++) {
+      if (ev.results[i].isFinal) finalText += ev.results[i][0].transcript; else interim += ev.results[i][0].transcript;
+    }
+    $('text').value = (base ? base.replace(/\s*$/, ' ') : '') + finalText + interim;
+  };
+  rec.onend = function () { listening = false; $('mic').classList.remove('on'); $('mic').textContent = '🎤 Dictate'; $('michint').textContent = ''; };
+  rec.onerror = function (e) { $('michint').textContent = 'Mic error: ' + e.error; };
+  rec.start(); listening = true;
+  $('mic').classList.add('on'); $('mic').textContent = '■ Stop'; $('michint').textContent = 'Listening…';
+};
+
+$('photos').onchange = function () {
+  $('thumbs').innerHTML = '';
+  Array.prototype.forEach.call($('photos').files, function (f) {
+    var img = document.createElement('img'); img.src = URL.createObjectURL(f); $('thumbs').appendChild(img);
+  });
+};
+
+function shrink(file) {
+  return createImageBitmap(file).then(function (bmp) {
+    var scale = Math.min(1, MAX_PX / Math.max(bmp.width, bmp.height));
+    var c = document.createElement('canvas');
+    c.width = Math.round(bmp.width * scale); c.height = Math.round(bmp.height * scale);
+    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+    return new Promise(function (res) { c.toBlob(res, 'image/jpeg', 0.85); });
+  }).then(function (blob) { return blob.arrayBuffer(); }).then(function (buf) { return new Uint8Array(buf); });
+}
+
+// Pick "7.jpg", then "7-b.jpg", "7-c.jpg"… avoiding names already in the inbox.
+function freeName(n, ext, taken) {
+  for (var i = 0; i < 26; i++) {
+    var name = n + (i ? '-' + String.fromCharCode(97 + i) : '') + '.' + ext;
+    if (taken.indexOf(name) < 0) { taken.push(name); return name; }
+  }
+  throw new Error('Too many files for box ' + n);
+}
+
+function put(name, bytes, msg) {
+  return api('contents/' + INBOX + '/' + encodeURIComponent(name), {
+    method: 'PUT', body: JSON.stringify({ message: msg, content: bytesToB64(bytes) })
+  });
+}
+
+$('save').onclick = function () {
+  var n = parseInt($('box').value, 10), text = $('text').value.trim(), files = $('photos').files;
+  if (!localStorage.getItem('token')) { status('Add your token in Settings first.', 'err'); $('settings').open = true; return; }
+  if (!n || n < 1) { status('Enter a box number.', 'err'); return; }
+  if (!text && !files.length) { status('Add a description or at least one photo.', 'err'); return; }
+  if (listening) rec.stop();
+  $('save').disabled = true;
+  var taken = inboxNames.slice(), saved = [], chain = Promise.resolve();
+  if (text) chain = chain.then(function () {
+    var name = freeName(n, 'txt', taken);
+    status('Saving ' + name + '…');
+    return put(name, new TextEncoder().encode('Box ' + n + ': ' + text + '\n'), 'Add note for box ' + n).then(function () { saved.push(name); });
+  });
+  Array.prototype.forEach.call(files, function (f) {
+    chain = chain.then(function () {
+      var name = freeName(n, 'jpg', taken);
+      status('Saving ' + name + '…');
+      return shrink(f).then(function (bytes) { return put(name, bytes, 'Add photo for box ' + n); }).then(function () { saved.push(name); });
+    });
+  });
+  chain.then(function () {
+    status('✅ Box ' + n + ' saved: ' + saved.join(', ') + '\nWrite "' + n + '" on the box. Next time you\'re at your computer, ask Copilot to "process new boxes".', 'ok');
+    $('text').value = ''; $('photos').value = ''; $('thumbs').innerHTML = '';
+    loadNext();
+  }).catch(function (e) {
+    status('Error' + (saved.length ? ' (saved: ' + saved.join(', ') + ')' : '') + ': ' + e.message, 'err');
+  }).then(function () { $('save').disabled = false; });
+};
+
+loadNext();
+</script>
+</body></html>
