@@ -7,7 +7,7 @@ body { font-family: -apple-system, Roboto, Helvetica, Arial, sans-serif; margin:
 h1 { font-size: 28px; margin: 0 0 12px; }
 label { display: block; font-weight: 600; margin: 14px 0 6px; }
 input[type=number], input[type=text], input[type=password], textarea { width: 100%; box-sizing: border-box; font-size: 18px; padding: 10px; border: 1px solid #bbb; border-radius: 8px; }
-input[type=number] { width: 8em; font-size: 28px; font-weight: 700; }
+#result { font-size: 64px; font-weight: 800; margin: 8px 0 0; }
 textarea { min-height: 160px; }
 button { font-size: 18px; padding: 12px 18px; border-radius: 10px; border: 1px solid #888; background: #fff; }
 .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
@@ -22,8 +22,7 @@ details { margin-top: 28px; }
 </style></head><body>
 <h1>Add box</h1>
 
-<label for="box">Box #</label>
-<div class="row"><input id="box" type="number" min="1" inputmode="numeric"><span class="hint" id="boxhint">Loading…</span></div>
+<p class="hint" id="boxhint">Loading…</p>
 
 <label for="text">What's in it? <span class="hint">(type or dictate — optional if you add photos)</span></label>
 <textarea id="text" placeholder="e.g. kids books, board games, puzzles, art supplies"></textarea>
@@ -37,6 +36,7 @@ details { margin-top: 28px; }
 <div id="thumbs"></div>
 
 <button id="save" type="button">Save to inbox</button>
+<div id="result"></div>
 <div id="status"></div>
 
 <p><a href="#" id="changetoken" class="hint" hidden>⚙ Change token</a></p>
@@ -75,6 +75,7 @@ function status(msg, cls) { $('status').textContent = msg; $('status').className
 
 function api(path, opts) {
   opts = opts || {};
+  opts.cache = 'no-store';
   opts.headers = { 'Authorization': 'Bearer ' + localStorage.getItem('token'), 'Accept': 'application/vnd.github+json' };
   return fetch('https://api.github.com/repos/' + (localStorage.getItem('repo') || $('repo').value.trim()) + '/' + path, opts).then(function (r) {
     if (r.status === 404 && opts.allow404) return null;
@@ -83,22 +84,25 @@ function api(path, opts) {
   });
 }
 
-var inboxNames = [];
-function loadNext() {
-  if (!localStorage.getItem('token')) { $('boxhint').textContent = 'Add your token in Settings.'; return; }
-  $('boxhint').textContent = 'Loading…';
-  Promise.all([
+// Box numbers are assigned only at save time, from the repo's current state, so two people
+// adding boxes at once never get the same number (see claim() below).
+function fetchState() {
+  return Promise.all([
     api('contents/inventory.json'),
     api('contents/' + INBOX, { allow404: true })
   ]).then(function (res) {
     var inv = JSON.parse(new TextDecoder().decode(b64ToBytes(res[0].content)));
-    inboxNames = (res[1] || []).map(function (f) { return f.name; });
+    var names = (res[1] || []).map(function (f) { return f.name; }).filter(function (n) { return n !== '.gitkeep'; });
     var nums = inv.boxes.map(function (b) { return b.box; });
-    inboxNames.forEach(function (n) { var m = n.match(/^(?:box-?)?(\d+)/i); if (m) nums.push(+m[1]); });
-    var next = (nums.length ? Math.max.apply(null, nums) : 0) + 1;
-    $('box').value = next;
-    $('boxhint').textContent = 'Next free number (' + inv.boxes.length + ' in inventory, ' +
-      inboxNames.filter(function (n) { return n !== '.gitkeep'; }).length + ' file(s) waiting in inbox). Change it to add to an existing box.';
+    names.forEach(function (n) { var m = n.match(/^(?:box-?)?(\d+)/i); if (m) nums.push(+m[1]); });
+    return { boxes: inv.boxes.length, waiting: names.length, next: (nums.length ? Math.max.apply(null, nums) : 0) + 1 };
+  });
+}
+function loadNext() {
+  if (!localStorage.getItem('token')) { $('boxhint').textContent = 'Add your token in Settings.'; return; }
+  fetchState().then(function (st) {
+    $('boxhint').textContent = st.boxes + ' box(es) in inventory, ' + st.waiting +
+      ' file(s) waiting to be processed. A box number is assigned when you save.';
   }).catch(function (e) { $('boxhint').textContent = ''; status('Could not reach repo: ' + e.message, 'err'); });
 }
 
@@ -150,43 +154,60 @@ function shrink(file) {
   }).then(function (blob) { return blob.arrayBuffer(); }).then(function (buf) { return new Uint8Array(buf); });
 }
 
-// Pick "7.jpg", then "7-b.jpg", "7-c.jpg"… avoiding names already in the inbox.
-function freeName(n, ext, taken) {
-  for (var i = 0; i < 26; i++) {
-    var name = n + (i ? '-' + String.fromCharCode(97 + i) : '') + '.' + ext;
-    if (taken.indexOf(name) < 0) { taken.push(name); return name; }
-  }
-  throw new Error('Too many files for box ' + n);
-}
-
 function put(name, bytes, msg) {
   return api('contents/' + INBOX + '/' + encodeURIComponent(name), {
     method: 'PUT', body: JSON.stringify({ message: msg, content: bytesToB64(bytes) })
   });
 }
+function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+
+// GitHub refuses to create a file that already exists (422), so creating "N.txt" is an atomic
+// claim on box N. If someone else got there first, try the next number. 409 means another
+// commit landed at the same instant; retry the same number.
+function claim(text) {
+  return fetchState().then(function (st) {
+    var n = st.next, tries = 0;
+    function attempt() {
+      var body = new TextEncoder().encode('Box ' + n + ': ' + (text || '(photos only)') + '\n');
+      return put(n + '.txt', body, 'Add box ' + n).then(function () { return n; }, function (e) {
+        if (++tries > 20 || !/^(409|422)/.test(e.message)) throw e;
+        if (/^422/.test(e.message)) n++;
+        return sleep(200 + Math.random() * 600).then(attempt);
+      });
+    }
+    return attempt();
+  });
+}
+function putRetry(name, bytes, msg, tries) {
+  tries = tries || 0;
+  return put(name, bytes, msg).catch(function (e) {
+    if (/^409/.test(e.message) && tries < 5) return sleep(500 + Math.random() * 1000).then(function () { return putRetry(name, bytes, msg, tries + 1); });
+    throw e;
+  });
+}
 
 $('save').onclick = function () {
-  var n = parseInt($('box').value, 10), text = $('text').value.trim(), files = $('photos').files;
+  var text = $('text').value.trim(), files = Array.prototype.slice.call($('photos').files);
   if (!localStorage.getItem('token')) { status('Add your token in Settings first.', 'err'); showSettings(true); return; }
-  if (!n || n < 1) { status('Enter a box number.', 'err'); return; }
   if (!text && !files.length) { status('Add a description or at least one photo.', 'err'); return; }
   if (listening) rec.stop();
-  $('save').disabled = true;
-  var taken = inboxNames.slice(), saved = [], chain = Promise.resolve();
-  if (text) chain = chain.then(function () {
-    var name = freeName(n, 'txt', taken);
-    status('Saving ' + name + '…');
-    return put(name, new TextEncoder().encode('Box ' + n + ': ' + text + '\n'), 'Add note for box ' + n).then(function () { saved.push(name); });
-  });
-  Array.prototype.forEach.call(files, function (f) {
-    chain = chain.then(function () {
-      var name = freeName(n, 'jpg', taken);
-      status('Saving ' + name + '…');
-      return shrink(f).then(function (bytes) { return put(name, bytes, 'Add photo for box ' + n); }).then(function () { saved.push(name); });
+  $('save').disabled = true; $('result').textContent = '';
+  var n, saved = [];
+  status('Getting a box number…');
+  claim(text).then(function (num) {
+    n = num; saved.push(n + '.txt');
+    $('result').textContent = 'Box ' + n;
+    var chain = Promise.resolve();
+    files.forEach(function (f, i) {
+      chain = chain.then(function () {
+        var name = n + (i ? '-' + String.fromCharCode(97 + i) : '') + '.jpg';
+        status('Uploading photo ' + (i + 1) + ' of ' + files.length + '…');
+        return shrink(f).then(function (bytes) { return putRetry(name, bytes, 'Add photo for box ' + n); }).then(function () { saved.push(name); });
+      });
     });
-  });
-  chain.then(function () {
-    status('✅ Box ' + n + ' saved: ' + saved.join(', ') + '\nWrite "' + n + '" on the box. Next time you\'re at your computer, ask Copilot to "process new boxes".', 'ok');
+    return chain;
+  }).then(function () {
+    status('✅ Saved. Write "' + n + '" on the box.\nNext time you\'re at your computer, ask Copilot to "process new boxes".', 'ok');
     $('text').value = ''; $('photos').value = ''; $('thumbs').innerHTML = '';
     loadNext();
   }).catch(function (e) {
