@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src https://api.github.com; base-uri 'none'; form-action 'none'">
+  <title>Move inventory</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0 auto; padding: 1rem; max-width: 62rem; background: #fafafa; color: #111;
+           font: 1rem/1.5 system-ui, sans-serif; }
+    h1 { margin: .5rem 0; }
+    a { color: #0645ad; }
+    label { display: block; font-weight: 600; }
+    input, button { font: inherit; min-height: 2.75rem; border: 1px solid #666; border-radius: .5rem;
+                    padding: .5rem .75rem; background: #fff; color: #111; }
+    input { width: min(100%, 29rem); }
+    button:not(:disabled) { cursor: pointer; }
+    :focus-visible { outline: 3px solid #0645ad; outline-offset: 3px; }
+    .actions { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; margin: .75rem 0; }
+    .entries { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
+               gap: .75rem; list-style: none; padding: 0; }
+    .entry { background: #fff; border: 1px solid #888; border-radius: .5rem; padding: 1rem;
+             overflow-wrap: anywhere; }
+    .entry h2 { margin: 0; font-size: 1.25rem; }
+    .entry p { margin: .5rem 0; }
+    .entry ul { padding-inline-start: 1.25rem; }
+    .entry a { display: inline-block; padding-block: .35rem; }
+    #error { color: #a0111d; }
+    [hidden] { display: none; }
+  </style>
+  <script defer src="vendor/jspdf.umd.min.js"></script>
+  <script defer src="inventory.js"></script>
+</head>
+<body>
+  <main>
+    <p><a href="add.html">Add a box or item</a></p>
+    <h1>Move inventory</h1>
+    <noscript><p>JavaScript is required to fetch the private inventory and create downloads.</p></noscript>
+    <form id="access">
+      <p id="token-help">
+        <a href="https://github.com/settings/personal-access-tokens/new">Create a fine-grained GitHub token</a>
+        for <strong>move-labels</strong> only, with <strong>Contents: Read-only</strong>.
+        The token is sent only to GitHub and is not saved by this page.
+      </p>
+      <label for="token">Read-only GitHub token</label>
+      <div class="actions">
+        <input id="token" type="password" required autocomplete="off" autocapitalize="off" spellcheck="false"
+               aria-describedby="token-help">
+        <button id="load">Load inventory</button>
+      </div>
+    </form>
+    <div id="status" role="status"></div>
+    <div id="error" role="alert"></div>
+    <section id="inventory" aria-label="Inventory and downloads" hidden>
+      <div class="actions" aria-describedby="export-help">
+        <button id="pdf" type="button">Download PDF</button>
+        <button id="csv" type="button">Download CSV</button>
+        <button id="lock" type="button">Close inventory</button>
+      </div>
+      <p id="export-help">Downloads include all entries, even when search is active. Photos stay on GitHub.</p>
+      <label for="search">Search inventory</label>
+      <input id="search" type="search">
+      <p id="count" role="status"></p>
+      <ul class="entries" id="entries" role="list"></ul>
+    </section>
+  </main>
+</body>
+</html>
